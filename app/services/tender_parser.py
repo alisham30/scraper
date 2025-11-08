@@ -146,6 +146,7 @@ def extract_tender_details(pdf_path: Path) -> TenderExtractionResponse:
                 spec_path = None
                 if product.spec_link:
                     spec_path = _download_file(product.spec_link, tmp_dir_path)
+                parsed: Optional[ProductSpecification] = None
                 if spec_path:
                     parsed = parse_specification_pdf(
                         product_name=product.name,
@@ -153,7 +154,8 @@ def extract_tender_details(pdf_path: Path) -> TenderExtractionResponse:
                         specification_link=product.spec_link,
                         quantity=product.quantity,
                     )
-                else:
+
+                if not parsed:
                     parsed = ProductSpecification(
                         name=product.name,
                         quantity=product.quantity,

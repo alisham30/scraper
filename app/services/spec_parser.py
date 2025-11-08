@@ -158,130 +158,12 @@ def _merge_rows(*sources: Iterable[Tuple[str, str]]) -> List[SpecificationRow]:
     return merged
 
 
-def _is_product_header(line: str, upcoming: List[str]) -> bool:
-    match = re.match(r"^\s*(\d{1,3})[).:]*\s*(.*)$", line)
-    if not match:
-        return False
-    remainder = match.group(2).strip()
-    if remainder.startswith("-"):
-        return False
-    if remainder and not remainder.startswith("("):
-        return True
-    for next_line in upcoming:
-        candidate = next_line.strip()
-        if not candidate:
-            continue
-        if candidate.startswith("(") or candidate.startswith(":"):
-            return False
-        if re.match(r"^\d{1,3}[).:-]?", candidate):
-            return False
-        return True
-    return False
-
-
-def _split_product_segments(raw_text: str) -> List[str]:
-    lines = raw_text.splitlines()
-    segments: List[List[str]] = []
-    current: List[str] = []
-    for idx, line in enumerate(lines):
-        if _is_product_header(line.strip(), lines[idx + 1 : idx + 6]):
-            if current:
-                segments.append(current)
-            current = [line]
-        else:
-            current.append(line)
-    if current:
-        segments.append(current)
-    return ["\n".join(segment) for segment in segments if any(s.strip() for s in segment)]
-
-
-def _parse_product_segment(
-    segment_text: str,
-    *,
-    specification_link: Optional[str],
-) -> Optional[ProductSpecification]:
-    lines = [line.strip() for line in segment_text.splitlines() if line.strip()]
-    if not lines:
-        return None
-
-    first_line = lines.pop(0)
-    number_match = re.match(r"^\s*(\d{1,3})[).:]*\s*(.*)$", first_line)
-    item_number = None
-    name = ""
-    if number_match:
-        item_number = number_match.group(1)
-        remainder = number_match.group(2).strip()
-        if remainder.startswith("-"):
-            remainder = remainder[1:].strip()
-        if remainder:
-            name = remainder
-        elif lines:
-            name = lines.pop(0)
-    else:
-        name = first_line
-
-    if not name:
-        name = f"Item {item_number}" if item_number else "Product"
-
-    specification_rows: List[Tuple[str, str]] = []
-    quantity: Optional[str] = None
-
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if re.match(r"^\(?[ivxlcdm]+\)?$", line.lower()):
-            i += 1
-            continue
-
-        if ":" in line:
-            label, value = line.split(":", 1)
-            specification_rows.append((_normalise_field(label), value.strip()))
-            i += 1
-            continue
-
-        # Unit + quantity split across lines (e.g., "Mtrs" on one line, "220" on next)
-        if (
-            i + 1 < len(lines)
-            and re.match(r"^[A-Za-z%/\"'()\\s-]+$", line)
-            and re.match(r"^[0-9.,/ ]+$", lines[i + 1])
-        ):
-            quantity = f"{lines[i + 1].strip()} {line.strip()}".strip()
-            i += 2
-            continue
-
-        if (
-            i + 1 < len(lines)
-            and re.match(r"^[0-9.,/ ]+$", line)
-            and re.match(r"^[A-Za-z%/\"'()\\s-]+$", lines[i + 1])
-        ):
-            quantity = f"{line.strip()} {lines[i + 1].strip()}".strip()
-            i += 2
-            continue
-
-        specification_rows.append((line, ""))
-        i += 1
-
-    if quantity:
-        specification_rows.append(("Quantity", quantity))
-
-    spec_rows = _merge_rows(specification_rows)
-
-    return ProductSpecification(
-        name=_normalise_field(name),
-        quantity=quantity or None,
-        specification_link=specification_link,
-        specification_rows=spec_rows,
-        specification_raw_text=segment_text.strip() or None,
-        parsing_notes=None,
-    )
-
-
 def parse_specification_pdf(
     product_name: str,
     pdf_path: Path,
     specification_link: str | None,
     quantity: str | None = None,
-) -> List[ProductSpecification]:
+) -> ProductSpecification:
     """
     Extract structured technical specification rows from a PDF.
 
@@ -307,32 +189,22 @@ def parse_specification_pdf(
         raw_text = "\n".join(page.get_text("text") for page in doc)
     text_rows = _rows_from_text(raw_text or "")
 
-    segments = _split_product_segments(raw_text or "")
-    product_specs: List[ProductSpecification] = []
-    for segment in segments:
-        parsed = _parse_product_segment(
-            segment,
-            specification_link=specification_link,
-        )
-        if parsed:
-            product_specs.append(parsed)
-
-    if product_specs:
-        return product_specs
-
-    if not table_rows and not text_rows:
-        parsing_notes.append("Structured extraction unavailable; returning raw text.")
     rows = _merge_rows(table_rows, text_rows)
 
-    return [
-        ProductSpecification(
-            name=product_name,
-            quantity=quantity,
-            specification_link=specification_link,
-            specification_rows=rows,
-            specification_raw_text=raw_text,
-            parsing_notes="; ".join(parsing_notes) if parsing_notes else None,
-        )
-    ]
+    parsing_notes_text = "; ".join(parsing_notes) if parsing_notes else None
+    raw_text_payload = None
+    if not rows:
+        raw_text_payload = raw_text
+        if not parsing_notes_text:
+            parsing_notes_text = "Structured extraction unavailable; returning raw text."
+
+    return ProductSpecification(
+        name=product_name,
+        quantity=quantity,
+        specification_link=specification_link,
+        specification_rows=rows,
+        specification_raw_text=raw_text_payload,
+        parsing_notes=parsing_notes_text,
+    )
 
 
